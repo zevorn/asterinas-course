@@ -119,7 +119,7 @@ OSTD 之上的大片冷青色区域叫做 **OS Services**，包含 240 多个 Li
 
 第二，**框架与策略彻底解耦**。OSTD 只提供通用构造原语，不把具体调度算法、内存分配策略或 Linux POSIX 语义写死在底层。基于同一套 OSTD，既能构建兼容 Linux 的通用内核，也能像第 08 集实战那样，用 100 行纯 Safe Rust 写出轻量级虚拟机监控器。
 
-第三，**抵御任意 Safe Rust 的健全性承诺**。OSTD 把上层服务当成“可能写错甚至故意捣乱的 Safe Rust 代码”来防备。上层写错逻辑最多引发可控的 `panic` 或调度变慢，绝不能突破边界导致内存破坏或权限逃逸。
+第三，**抵御任意 Safe Rust 的内存安全健全性承诺**。OSTD 把上层服务当成“可能写错甚至故意捣乱的 Safe Rust 代码”来防备，但这里要划清一条严谨的边界：OSTD 承诺的是**内存安全**，也就是无论上层 Safe Rust 代码逻辑怎么出错，都绝不能突破接口契约引发未定义行为或内核内存破坏。它并不替上层担保业务逻辑正确性或可用性——比如服务层的 `sys_setuid` 鉴权逻辑写漏了依然可能产生逻辑层面的越权，断言失败依然可能触发 `panic` 影响可用性；但底层的内存破坏这条红线，OSTD 会死死守住。
 
 第四，**单地址空间原生性能**。冷青色服务层和暖红色 OSTD 链接在同一个内核二进制里，跨层交互就是普通 Rust 函数调用，编译器还能做内联优化，彻底免除微内核的 IPC 和上下文切换开销。
 
@@ -180,7 +180,7 @@ extern crate alloc;
 ### [13:45 - 17:00] 顶会论文实测数据与缺陷实证：14.0% TCB 的含金量与下集预告
 
 **【画面/动效提示】**
-- 13:45 左侧展示 USENIX ATC 2025 Table 9 与 Figure 7 折线图：冷青色 Safe Rust 曲线陡升至 **64,714 LoC**，底部暖红色 OSTD 几乎贴地平走，稳定在 **10,571 LoC（总计 75,285 LoC，占比 14.0%）**。
+- 13:45 左侧展示 USENIX ATC 2025 Section 6.2.1 / Table 9 与 Figure 7 折线图（指标为 **Linked Code Size**，即经 LTO 后生成 LLVM IR 的链接期代码行数，TCB 含 OSTD 及可信底层依赖）：冷青色 Safe Rust 曲线陡升至 **64,714 行**，底部暖红色 TCB 几乎贴地平走，稳定在 **10,571 行（总计 75,285 行，占比 14.0%）**。
 - 14:40 右侧切换为 USENIX ATC 2025 Figure 5 与 Table 7 性能条形图（Linux 基线 `1.00×`）：`LMbench 1.08×`、`Nginx 1.17×`、`Redis 1.31×`，附徽章 `运行时安全检查开销普遍 < 3%`。
 - 15:30 依次点亮四枚顶会验证工具徽章：`KernMiri (ATC '25)`、`Converos (ATC '25)`、`CortenMM (SOSP '25 Best Paper)`、`RusyFuzz (ICSE '26)`。
 - 16:30 切回框内核全景图，推进至 OSTD `io` 模块，弹出第 02 集预告。
@@ -188,11 +188,11 @@ extern crate alloc;
 **【口播】**
 架构再优雅，也要放到顶会评测和漏洞审计里检验。来看 **USENIX ATC 2025** 论文的实测数据。
 
-先看可信计算基规模。论文评测版本总代码 **75,285 行**，暖红色 OSTD 仅占 **10,571 行**，比例只有 **14.0%**，远低于 RedLeaf 的 66.1%、Theseus 的 62.4% 和 Tock 的 43.8%。更有说服力的是代码演化曲线：随着 240 多个 Linux 系统调用、文件系统和外设驱动不断合入，冷青色 Safe Rust 快速增长，底部暖红色 OSTD 却几乎保持水平，没有随功能膨胀而失控。
+先看可信计算基规模。论文第 6.2.1 节采用的是**链接期代码规模（Linked Code Size）**口径，也就是经过链接时优化（LTO）后实际生成 LLVM IR 的代码行数，其中 TCB 统计既包含 OSTD 本身，也包含可信 crate 引入的底层依赖。在这个口径下，Asterinas 评测版本总链接代码 **75,285 行**，暖红色 TCB 占 **10,571 行**，比例只有 **14.0%**，远低于同一统计口径下 RedLeaf 的 66.1%、Theseus 的 62.4% 和 Tock 的 43.8%。注意，由于 Linked Code Size 不计结构体定义与未链接代码，完整仓库中需要审阅的原始源码体量会高于这个数字；但更有说服力的是代码演化趋势：随着 240 多个 Linux 系统调用、文件系统和外设驱动不断合入，冷青色 Safe Rust 快速增长，底部暖红色 TCB 却几乎保持水平，没有随功能膨胀而失控。
 
-再看性能。与 Linux 同平台对比，Asterinas 在 **LMbench** 上达到 Linux 的 **1.08 倍**，高并发 **Nginx** 达到 **1.17 倍**，**Redis** 达到 **1.31 倍**。消融实验显示，框内核为维持边界健全性引入的运行时检查开销普遍**低于 3%**。这组数据证明，框内核同时拿到了微内核级别的小 TCB 与宏内核级别的吞吐性能。
+再看性能。与 Linux 同平台对比，Asterinas 在 **LMbench** 上达到 Linux 的 **1.08 倍**，高并发 **Nginx** 达到 **1.17 倍**，**Redis** 达到 **1.31 倍**。消融实验显示，框内核为维持边界健全性引入的运行时检查开销普遍**低于 3%**。这组数据证明，框内核同时拿到了微内核级别的小 TCB 占比与宏内核级别的吞吐性能。
 
-当然，把 `unsafe` 压到 14.0% 后，这 1 万行 OSTD 自身写错依然会破坏安全。而这正是极小 TCB 的最大红利：因为危险代码只有 1 万行，团队可以动用最重型的自动化验证武器逐行死磕。
+当然，把 TCB 占比压到 14.0% 后，OSTD 及其可信底层依赖一旦写错依然会破坏内存安全。而这正是极小 TCB 的最大红利：把整个内核的可信边界收敛在一个相对稳定、不会随驱动和系统调用无限扩张的紧凑范围内，团队才有可能把最重型的自动化验证武器集中投入进去。
 
 在 **USENIX ATC 2025** 上，团队用自研 **KernMiri** 覆盖了内存管理模块 100% 的 `unsafe` 代码块，拦截多处隐蔽未定义行为；用基于 TLA+ 的 **Converos** 模型检测器，仅花 4 人月就在 12 个并发模块揪出 20 个深层死锁、活锁与标志位缺陷。在 **ACM SOSP 2025** 上，页表内存管理新架构 **CortenMM** 斩获最佳论文，用 **Verus** 在 20 秒内完成端到端形式化证明；**ICSE 2026** 的 **RusyFuzz** 针对 Rust 内核断言 Panic 风险，用模糊测试帮 Asterinas 等内核找出 70 个真实缺陷。极小 TCB 让形式化验证真正走进了工程日常。
 
@@ -211,7 +211,7 @@ extern crate alloc;
 - [x] `osdk/deps/frame-allocator/src/lib.rs`、`osdk/deps/heap-allocator/src/lib.rs`：默认页帧与堆分配器，均声明 `#![deny(unsafe_code)]`。
 
 ### 论文数据核验
-- [x] **USENIX ATC 2025（Framekernel）**：Table 1、Figure 1、Table 9（总计 75,285 LoC，TCB 10,571 LoC 占 14.0%；对比 RedLeaf 66.1%、Theseus 62.4%、Tock 43.8%）、Figure 5 & Table 7（LMbench 1.08×、Nginx 1.17×、Redis 1.31×，安全检查开销普遍 <3%）、Figure 7、Figure 8–9 & Table 10（KernMiri 100% 覆盖 `mm` `unsafe` 块）。
+- [x] **USENIX ATC 2025（Framekernel）**：Table 1、Figure 1、Section 6.2.1 & Table 9（Linked Code Size 链接期代码规模：总计 75,285 行，含可信底层依赖的 TCB 10,571 行占 14.0%；同口径对比 RedLeaf 66.1%、Theseus 62.4%、Tock 43.8%）、Figure 5 & Table 7（LMbench 1.08×、Nginx 1.17×、Redis 1.31×，安全检查开销普遍 <3%）、Figure 7、Figure 8–9 & Table 10（KernMiri 100% 覆盖 `mm` `unsafe` 块）。
 - [x] **USENIX `;login:` 2025**：对比 Rust for Linux 与 Clean-slate 框内核路线，结合 CrowdStrike 事故阐述内核内存安全演进。
 - [x] **USENIX ATC 2025（Converos）**：12 个核心并发模块、4 人月发现 20 个真实深层并发缺陷。
 - [x] **ACM SOSP 2025 Best Paper（CortenMM）**：Verus 全量校验 <20 秒。
